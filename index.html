@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>TechnoServe — Field Activity Map</title>
+<script src="https://unpkg.com/@sigmacomputing/plugin@latest"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+<style>
+  :root{ --navy:#181848; --teal:#00A8A8; --green:#2E9E6B; --amber:#E0902B; --red:#D9534F;
+         --ink:#EAF2F5; --muted:#9FB2BC; --panel:#0F1236; }
+  html,body{margin:0;height:100%;background:transparent;font-family:'DM Sans',Inter,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);}
+  #wrap{position:relative;width:100%;height:100vh;overflow:hidden;
+        background:radial-gradient(120% 120% at 80% 0%, #1b2050 0%, #0d1030 60%, #0a0c26 100%);border-radius:10px;}
+  svg{width:100%;height:100%;display:block;}
+  .land{fill:#1d2559;stroke:#2b3675;stroke-width:.5;}
+  .land.focus{fill:#26306e;}
+  .graticule{fill:none;stroke:#2a3470;stroke-width:.4;stroke-dasharray:2 3;}
+  .pt{stroke:#0a0c26;stroke-width:.7;cursor:pointer;transition:opacity .15s;}
+  .pt:hover{stroke:#fff;stroke-width:1.4;}
+  #legend{position:absolute;left:14px;bottom:12px;background:rgba(9,11,32,.72);backdrop-filter:blur(6px);
+          border:1px solid #2b3675;border-radius:10px;padding:10px 12px;font-size:11px;line-height:1.5;}
+  #legend b{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
+  .lg{display:flex;align-items:center;gap:7px;margin-top:3px;}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block;}
+  #title{position:absolute;left:16px;top:12px;font-weight:700;font-size:14px;letter-spacing:.01em;}
+  #title span{color:var(--muted);font-weight:500;font-size:11.5px;display:block;margin-top:1px;}
+  #tip{position:absolute;pointer-events:none;opacity:0;transform:translate(-50%,-115%);
+       background:#0a0c26;border:1px solid var(--teal);border-radius:9px;padding:8px 10px;font-size:11.5px;
+       box-shadow:0 8px 24px rgba(0,0,0,.5);white-space:nowrap;z-index:5;}
+  #tip .h{font-weight:700;margin-bottom:2px;}
+  #tip .r{color:var(--muted);}
+  #tip .r b{color:var(--ink);font-weight:600;}
+  #stats{position:absolute;right:14px;top:12px;text-align:right;font-size:11px;color:var(--muted);}
+  #stats b{color:var(--ink);font-size:20px;font-weight:800;display:block;line-height:1;}
+  .badge{display:inline-block;padding:1px 6px;border-radius:20px;font-size:10px;font-weight:700;}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="title">Field Activity Map<span id="sub">Where & when field officers logged activity</span></div>
+  <div id="stats"><b id="cnt">—</b>field visits plotted</div>
+  <svg id="map"></svg>
+  <div id="legend">
+    <b>Data quality</b>
+    <div class="lg"><span class="dot" style="background:var(--green)"></span>On-time &amp; photo-verified</div>
+    <div class="lg"><span class="dot" style="background:var(--amber)"></span>Late upload (reporting lag)</div>
+    <div class="lg"><span class="dot" style="background:var(--red)"></span>Missing photo verification</div>
+    <div class="lg" style="margin-top:6px;color:var(--muted)"><span class="dot" style="background:#5566bb;width:14px;height:14px"></span>&nbsp;size = participants reached</div>
+  </div>
+  <div id="tip"></div>
+</div>
+<script>
+(function(){
+  var client=(window.sigmaComputing&&window.sigmaComputing.plugin&&window.sigmaComputing.plugin.client)||null;
+
+  // ---- Editor panel config ----
+  if(client) client.config.configureEditorPanel([
+    {name:"source", type:"element"},
+    {name:"Latitude", type:"column", source:"source", allowedTypes:["number","integer"], label:"Latitude"},
+    {name:"Longitude", type:"column", source:"source", allowedTypes:["number","integer"], label:"Longitude"},
+    {name:"Country", type:"column", source:"source", label:"Country"},
+    {name:"Officer", type:"column", source:"source", label:"Field officer"},
+    {name:"Status", type:"column", source:"source", label:"On-time status"},
+    {name:"Verified", type:"column", source:"source", label:"Photo verified"},
+    {name:"Participants", type:"column", source:"source", allowedTypes:["number","integer"], label:"Participants reached"},
+    {name:"LagDays", type:"column", source:"source", allowedTypes:["number","integer"], label:"Reporting lag (days)"},
+  ]);
+
+  // ---- Synthetic fallback (renders standalone in the plugin editor) ----
+  function synthetic(){
+    const seeds=[
+      ["Ghana",6.6,-1.6,"Cocoa"],["Côte d'Ivoire",7.5,-5.5,"Cocoa"],["Nigeria",9.0,8.6,"Agribusiness"],
+      ["Ethiopia",8.6,39.6,"Coffee"],["Kenya",-0.5,37.9,"Coffee"],["Uganda",1.1,32.4,"Coffee"],
+      ["Tanzania",-6.2,35.1,"Agribusiness"],["Mozambique",-17.5,35.5,"Agribusiness"],["Zambia",-13.5,27.8,"Agribusiness"],
+      ["India",22.5,78.9,"Smallholder"],["Guatemala",15.2,-90.3,"Coffee"],["Peru",-9.8,-75.6,"Coffee"],
+      ["Chile",-33.4,-70.6,"Entrepreneurship"],["Benin",9.5,2.3,"Cocoa"],["Rwanda",-1.9,29.9,"Coffee"]
+    ];
+    const rows=[]; let id=0;
+    for(const [c,la,lo,vc] of seeds){
+      const n=6+Math.floor(Math.random()*10);
+      for(let i=0;i<n;i++){
+        const lag=Math.max(0,Math.round((Math.random()**2)*18));
+        const verified=Math.random()>0.16;
+        rows.push({lat:la+(Math.random()-.5)*3.2, lon:lo+(Math.random()-.5)*3.2,
+          country:c, valueChain:vc, officer:"Officer "+(1+(id%42)),
+          onTime: lag<=3, verified, lag, participants: 8+Math.floor(Math.random()*140)});
+        id++;
+      }
+    }
+    return rows;
+  }
+
+  function classify(r){
+    if(!r.verified) return "red";
+    if(!r.onTime)   return "amber";
+    return "green";
+  }
+  const COL={green:"#2E9E6B",amber:"#E0902B",red:"#D9534F"};
+
+  const svg=d3.select("#map");
+  let world=null, ROWS=null;
+
+  d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json")
+    .then(t=>{ world=topojson.feature(t, t.objects.land); draw(); })
+    .catch(()=>{ world=null; draw(); });
+
+  function toRows(elm, cols){
+    // elm: {colId:[values...]} ; cols: mapping name->colId
+    const get=(name)=> cols[name] && elm[cols[name]] ? elm[cols[name]] : null;
+    const La=get("Latitude"),Lo=get("Longitude");
+    if(!La||!Lo) return null;
+    const Co=get("Country"),Of=get("Officer"),St=get("Status"),
+          Ve=get("Verified"),Pa=get("Participants"),Lg=get("LagDays");
+    const n=La.length, rows=[];
+    for(let i=0;i<n;i++){
+      const lat=+La[i], lon=+Lo[i]; if(isNaN(lat)||isNaN(lon)) continue;
+      const stv=St?String(St[i]).toLowerCase():""; const lg=Lg?+Lg[i]:0;
+      const vev=Ve?Ve[i]:true;
+      const verified=(vev===true)||["true","yes","verified","1","y"].includes(String(vev).toLowerCase());
+      const onTime=St ? (stv.includes("on")||stv.includes("time")) : (lg<=3);
+      rows.push({lat,lon,country:Co?Co[i]:"",officer:Of?Of[i]:"",
+        onTime,verified,lag:isNaN(lg)?0:lg,participants:Pa?(+Pa[i]||0):0, valueChain:""});
+    }
+    return rows.length?rows:null;
+  }
+
+  var st={cfg:{},data:null,unsub:null};
+  function recompute(){
+    var cfg=st.cfg||{};
+    var rows = (st.data && cfg.source) ? toRows(st.data, cfg) : null;
+    ROWS = rows || synthetic();
+    draw();
+  }
+  if(client){
+    client.config.subscribe(function(cfg){
+      st.cfg=cfg||{};
+      if(st.unsub){ try{st.unsub();}catch(e){} st.unsub=null; }
+      if(cfg&&cfg.source){
+        st.unsub=client.elements.subscribeToElementData(cfg.source,function(d){ st.data=d; recompute(); });
+      }
+      recompute();
+    });
+  } else { ROWS=synthetic(); }
+
+  function draw(){
+    if(!ROWS) ROWS=synthetic();
+    const el=document.getElementById("wrap");
+    const W=el.clientWidth||900, H=el.clientHeight||500;
+    svg.attr("viewBox",`0 0 ${W} ${H}`); svg.selectAll("*").remove();
+    document.getElementById("cnt").textContent = ROWS.length.toLocaleString();
+
+    // fit projection to the data's bounding box (with padding), so Africa+LatAm+India fill the frame
+    const lons=ROWS.map(r=>r.lon), lats=ROWS.map(r=>r.lat);
+    const bbox={type:"MultiPoint",coordinates:ROWS.map(r=>[r.lon,r.lat])};
+    const proj=d3.geoNaturalEarth1();
+    proj.fitExtent([[26,20],[W-26,H-14]], bbox);
+    const path=d3.geoPath(proj);
+
+    // graticule + land
+    const grat=d3.geoGraticule10();
+    svg.append("path").attr("class","graticule").attr("d",path(grat));
+    if(world){
+      svg.append("path").attr("class","land").attr("d",path(world));
+    }
+
+    // points, drawn small->large so big ones sit on top
+    const rmax=d3.max(ROWS,r=>r.participants)||100;
+    const R=d3.scaleSqrt().domain([0,rmax]).range([2.5,16]);
+    const g=svg.append("g");
+    g.selectAll("circle").data(ROWS.slice().sort((a,b)=>b.participants-a.participants))
+      .join("circle")
+      .attr("class","pt")
+      .attr("cx",r=>proj([r.lon,r.lat])[0])
+      .attr("cy",r=>proj([r.lon,r.lat])[1])
+      .attr("r",r=>R(r.participants))
+      .attr("fill",r=>COL[classify(r)])
+      .attr("fill-opacity",.82)
+      .on("mousemove",function(ev,r){ showTip(ev,r); })
+      .on("mouseleave",hideTip);
+  }
+
+  const tip=document.getElementById("tip");
+  function showTip(ev,r){
+    const cls=classify(r);
+    const label = cls==="green"?'<span class="badge" style="background:#123d2b;color:#7fe0af">On-time &middot; verified</span>'
+                : cls==="amber"?'<span class="badge" style="background:#3d2f12;color:#f0c37e">Late upload &middot; '+r.lag+'d lag</span>'
+                : '<span class="badge" style="background:#3d1616;color:#f0a0a0">Photo missing</span>';
+    tip.innerHTML = '<div class="h">'+(r.country||'Field site')+(r.valueChain?' &middot; '+r.valueChain:'')+'</div>'+
+      '<div class="r"><b>'+(r.officer||'Field officer')+'</b></div>'+
+      '<div class="r">Participants reached: <b>'+(r.participants||0).toLocaleString()+'</b></div>'+
+      '<div class="r">Reporting lag: <b>'+r.lag+' day'+(r.lag===1?'':'s')+'</b></div>'+
+      '<div style="margin-top:4px">'+label+'</div>';
+    const box=document.getElementById("wrap").getBoundingClientRect();
+    tip.style.left=(ev.clientX-box.left)+"px";
+    tip.style.top=(ev.clientY-box.top-8)+"px";
+    tip.style.opacity=1;
+  }
+  function hideTip(){ tip.style.opacity=0; }
+  window.addEventListener("resize",()=>{ if(ROWS) draw(); });
+})();
+</script>
+</body>
+</html>
